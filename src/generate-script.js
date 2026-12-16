@@ -72,7 +72,7 @@ export default function generateScript(input, filename) {
     dumpHeader('runtime', dummy, detectHeaderLayout(dummy))
   }
 
-  patchRuntimeHeader(cachedData, dummy)
+  patchRuntimeHeader(cachedData, dummy, layout)
   const script = new vm.Script(source, { cachedData, filename })
 
   if (script.cachedDataRejected) {

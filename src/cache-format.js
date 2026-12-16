@@ -1,6 +1,6 @@
 // Port of bytenode/bytenode@93d0068 (lib/cache-format.js).
 // Offsets in V8 SerializedCodeData, in bytes.
-const MAGIC = Buffer.from([0xde, 0xc0])
+const MAGIC = 0xc0de
 const MIN_HEADER_SIZE = 24
 const WORD_SIZE = ['x64', 'arm64', 'ppc64', 's390x', 'mips64el', 'riscv64', 'loong64'].includes(process.arch) ? 8 : 4
 const SHA256_PAYLOAD_OFFSET = 48
@@ -18,7 +18,7 @@ const FALLBACK_LENGTH_CAP = 64 * 1024 * 1024
  */
 export function isBytecode(buffer) {
   return (
-    Buffer.isBuffer(buffer) && buffer.length >= 4 && buffer.readUInt16LE(0) !== 0 && buffer.subarray(2, 4).equals(MAGIC)
+    Buffer.isBuffer(buffer) && buffer.length >= 4 && buffer.readUInt16LE(0) !== 0 && buffer.readUInt16LE(2) === MAGIC
   )
 }
 
@@ -62,6 +62,7 @@ export function detectHeaderLayout(buffer, version = process.versions.node) {
       return {
         layout: trusted ? 'v8-sha256-trusted' : 'v8-sha256',
         extended: true,
+        copySnapshot: false,
         headerSize,
         sourceHashOffset: 8,
         sourceHashSize: 32,
@@ -81,6 +82,7 @@ export function detectHeaderLayout(buffer, version = process.versions.node) {
   return {
     layout: shifted ? 'v8.8/v8.9' : major >= 12 ? 'node>=12' : 'node 9/10/11',
     extended: false,
+    copySnapshot: major < 12,
     headerSize: align(sourceHashOffset + 20),
     sourceHashOffset,
     sourceHashSize: 4,
@@ -188,28 +190,17 @@ export function guessSourceLength(buffer) {
 /**
  * @param {Buffer} buffer
  * @param {Buffer} dummy
- * @param {string} [version]
- * @returns {object}
+ * @param {ReturnType<typeof detectHeaderLayout>} layout
  */
-export function patchRuntimeHeader(buffer, dummy, version = process.versions.node) {
-  const layout = detectHeaderLayout(buffer, version)
-  const end = layout.readOnlySnapshotChecksumOffset
+export function patchRuntimeHeader(buffer, dummy, layout) {
+  // SHA-256 needs the placeholder hash as well as the runtime flags.
+  // Only Node < 12 needs the following snapshot checksum too.
+  const start = layout.extended ? layout.sourceHashOffset : layout.flagHashOffset
+  const end = layout.copySnapshot ? layout.payloadLengthOffset : layout.readOnlySnapshotChecksumOffset
 
-  if (!Buffer.isBuffer(dummy) || dummy.length < (layout.extended ? end : MIN_HEADER_SIZE)) {
+  if (!Buffer.isBuffer(dummy) || dummy.length < end) {
     throw new Error('Invalid bytecode buffer: header is incomplete.')
   }
 
-  // Modern V8 needs the runtime flags and, on SHA-256 layouts, the dummy
-  // source hash. Preserve the target snapshot checksum on Node 12+.
-  const ranges = [[layout.extended ? layout.sourceHashOffset : layout.flagHashOffset, end]]
-
-  if (!layout.extended && Number.parseInt(version, 10) < 12) {
-    ranges.push([end, end + 4])
-  }
-
-  for (const [start, stop] of ranges) {
-    dummy.copy(buffer, start, start, stop)
-  }
-
-  return { layout: layout.layout, extended: layout.extended, ranges, header: layout }
+  dummy.copy(buffer, start, start, end)
 }

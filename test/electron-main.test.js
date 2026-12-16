@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { createRequire } from 'node:module'
+import Module, { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { after, test } from 'node:test'
+import { brotliDecompressSync } from 'node:zlib'
+import { detectHeaderLayout, readStoredSourceLength } from '../src/cache-format.js'
 import compileFile from '../src/compile-file.js'
 import compileElectronCode from '../src/compile-electron.js'
 import TinyBytenodeVitePlugin from '../vite-plugin/index.js'
@@ -17,10 +19,11 @@ await fs.mkdir('dist', { recursive: true })
 const directory = await fs.mkdtemp(path.resolve('dist/electron-bytecode-test-'))
 after(() => fs.rm(directory, { recursive: true, force: true }))
 const filename = path.join(directory, 'entry.cjs')
-await fs.writeFile(
-  filename,
-  'module.exports = { value: "closed", version: process.versions.electron, type: process.type }'
-)
+const source = 'module.exports = { value: "closed", version: process.versions.electron, type: process.type }'
+await fs.writeFile(filename, source)
+const mainFilename = path.join(directory, 'main.cjs')
+const mainSource = '//' + 'x'.repeat(256 * 1024) + '\n' + source
+await fs.writeFile(mainFilename, mainSource)
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
@@ -71,21 +74,22 @@ async function runPreload(code, htmlFile, expectedError) {
     main,
     `
     const { app, BrowserWindow, ipcMain } = require('electron')
+    const { once } = require('node:events')
     app.disableHardwareAcceleration()
     const fail = error => { console.error(error); app.exit(1) }
     process.on('uncaughtException', fail)
     ipcMain.on('failure', (_event, error) => fail(error))
-    ipcMain.on('result', (_event, result) => {
-      process.stdout.write(JSON.stringify(result), () => app.exit(0))
-    })
-    app.whenReady().then(() => {
+    app.whenReady().then(async () => {
       const window = new BrowserWindow({ show: false, webPreferences: {
         preload: ${JSON.stringify(preload)},
         nodeIntegration: true, contextIsolation: false, sandbox: false
       } })
       window.webContents.on('preload-error', (_event, _path, error) => fail(error))
       window.webContents.on('render-process-gone', (_event, details) => fail(details.reason))
-      ${htmlFile ? `window.loadFile(${JSON.stringify(htmlFile)})` : 'window.loadURL("about:blank")'}.catch(fail)
+      const result = once(ipcMain, 'result')
+      await ${htmlFile ? `window.loadFile(${JSON.stringify(htmlFile)})` : 'window.loadURL("about:blank")'}
+      const [, value] = await result
+      process.stdout.write(JSON.stringify(value), () => app.exit(0))
     }).catch(fail)
   `
   )
@@ -99,7 +103,14 @@ for (const compress of [false, true]) {
     { timeout: 20000 },
     async () => {
       const output = path.join(directory, 'main.jsc')
-      await compileFile({ filename, output, electronMain: true, electronPath, compress })
+      await compileFile({ filename: mainFilename, output, electronMain: true, electronPath, compress })
+      const bytes = await fs.readFile(output)
+      const cache = compress ? brotliDecompressSync(bytes) : bytes
+
+      if (detectHeaderLayout(cache).extended) {
+        assert.equal(readStoredSourceLength(cache), Module.wrap(mainSource).length)
+      }
+
       const runner = path.join(directory, 'main-runner.cjs')
       await fs.writeFile(
         runner,
@@ -146,7 +157,7 @@ for (const compress of [false, true]) {
 }
 
 for (const target of ['Main', 'Renderer']) {
-  test(`Vite ${target} bytecode fails without the matching Electron flag`, { timeout: 20000 }, async (t) => {
+  test(`Vite ${target} bytecode respects the Electron snapshot`, { timeout: 20000 }, async () => {
     const flag = `compileForElectron${target}`
     const outputs = []
 
@@ -174,15 +185,11 @@ for (const target of ['Main', 'Renderer']) {
     const [withoutFlag, withFlag] = outputs
     const nodeBytecode = await fs.readFile(withoutFlag)
     const targetBytecode = await fs.readFile(withFlag)
+    const { readOnlySnapshotChecksumOffset: offset } = detectHeaderLayout(targetBytecode)
+    const sameSnapshot = nodeBytecode.readUInt32LE(offset) === targetBytecode.readUInt32LE(offset)
 
     for (const output of [withFlag, withoutFlag]) {
-      // Check the working build first. A missing plugin flag must not turn this test into a skip.
-      if (output === withoutFlag && nodeBytecode.readUInt32LE(16) === targetBytecode.readUInt32LE(16)) {
-        t.skip(`Node mode and ${target} have the same V8 snapshot in this Electron build`)
-        return
-      }
-
-      const expectedError = output === withoutFlag ? /cachedDataRejected/ : undefined
+      const expectedError = output === withoutFlag && !sameSnapshot ? /cachedDataRejected/ : undefined
       const code = `
         require(${JSON.stringify(loaderPath)})
         const result = require(${JSON.stringify(output)})
@@ -213,7 +220,7 @@ test('A mismatched V8 snapshot is rejected without crashing Electron', { timeout
   await compileFile({ filename, output, electronMain: true, electronPath })
   const bytecode = await fs.readFile(output)
   // Corrupt the snapshot checksum; main and Node snapshots can match in newer Electron releases.
-  bytecode[16] ^= 1
+  bytecode[detectHeaderLayout(bytecode).readOnlySnapshotChecksumOffset] ^= 1
   await fs.writeFile(output, bytecode)
   const runner = path.join(directory, 'mismatch-runner.cjs')
   await fs.writeFile(

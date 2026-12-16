@@ -1,10 +1,8 @@
 const { app, BrowserWindow, ipcMain } = require('electron')
 const path = require('node:path')
-const vm = require('node:vm')
-const v8 = require('node:v8')
+const compileCode = require('./compile.js').default
 
 app.disableHardwareAcceleration()
-v8.setFlagsFromString('--no-lazy --no-flush-bytecode')
 
 let code = ''
 
@@ -46,8 +44,7 @@ process.stdin.on('end', async () => {
       window.webContents.on('render-process-gone', (_event, details) => fail(`Renderer exited: ${details.reason}`))
       await window.loadURL('about:blank')
     } else {
-      const script = new vm.Script(code, { produceCachedData: true })
-      finish(script.createCachedData())
+      finish(compileCode(code))
     }
   } catch (error) {
     fail(error)

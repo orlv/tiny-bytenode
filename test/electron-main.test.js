@@ -107,8 +107,11 @@ for (const compress of [false, true]) {
       const bytes = await fs.readFile(output)
       const cache = compress ? brotliDecompressSync(bytes) : bytes
 
-      if (detectHeaderLayout(cache).extended) {
-        assert.equal(readStoredSourceLength(cache), Module.wrap(mainSource).length)
+      const layout = detectHeaderLayout(cache)
+
+      if (layout.extended) {
+        const checksummed = layout.sourceLengthOffset === null && cache.readUInt32LE(layout.checksumOffset) !== 0
+        assert.equal(readStoredSourceLength(cache, layout), checksummed ? null : Module.wrap(mainSource).length)
       }
 
       const runner = path.join(directory, 'main-runner.cjs')

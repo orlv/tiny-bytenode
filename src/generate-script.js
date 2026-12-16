@@ -1,92 +1,79 @@
 import { brotliDecompressSync } from 'node:zlib'
-import compileCode from './compile.js'
 import vm from 'node:vm'
+import compileCode from './compile.js'
+import {
+  detectHeaderLayout,
+  guessSourceLength,
+  isBytecode,
+  patchRuntimeHeader,
+  readStoredSourceLength
+} from './cache-format.js'
 
-const MAGIC_NUMBER = Buffer.from([0xde, 0xc0])
-const ZERO_LENGTH_EXTERNAL_REFERENCE_TABLE = Buffer.alloc(2)
+let dummyCounter = 0
 
 /**
  * @param {Buffer} buffer
- * @returns {boolean}
+ * @param {ReturnType<typeof detectHeaderLayout>} layout
+ * @returns {string}
  */
-function isBufferV8Bytecode(buffer) {
-  return (
-    Buffer.isBuffer(buffer) &&
-    !buffer.subarray(0, 2).equals(ZERO_LENGTH_EXTERNAL_REFERENCE_TABLE) &&
-    buffer.subarray(2, 4).equals(MAGIC_NUMBER)
-  )
-
-  // TODO: check that code start + payload size = buffer length. See
-  //       https://github.com/bytenode/bytenode/issues/210#issuecomment-1605691369
-}
-
-// TODO: rewrite this function
-/**
- * @param {Buffer} bytecodeBuffer
- * @returns {number}
- * @throws {Error}
- */
-function readSourceHash(bytecodeBuffer) {
-  if (!Buffer.isBuffer(bytecodeBuffer)) {
-    throw new Error('bytecodeBuffer must be a buffer object.')
+function createDummyCode(buffer, layout) {
+  if (layout.extended) {
+    const length = readStoredSourceLength(buffer, layout) ?? guessSourceLength(buffer)
+    return ';'.repeat(length)
   }
 
-  // if (process.version.startsWith('v8.8') || process.version.startsWith('v8.9')) {
-  //   // Node is v8.8.x or v8.9.x
-  //   return bytecodeBuffer.subarray(12, 16).reduce((sum, number, power) => sum + number * Math.pow(256, power), 0)
-  // }
-
-  return bytecodeBuffer.subarray(8, 12).reduce((sum, number, power) => sum + number * Math.pow(256, power), 0)
-}
-
-// TODO: rewrite this function
-/**
- * @param {Buffer} bytecodeBuffer
- */
-function fixBytecode(bytecodeBuffer) {
-  if (!Buffer.isBuffer(bytecodeBuffer)) {
-    throw new Error('bytecodeBuffer must be a buffer object.')
-  }
-
-  const dummyBytecode = compileCode('"ಠ_ಠ"')
-  const version = parseFloat(process.version.slice(1, 5))
-
-  if (version >= 12) {
-    // Preserve the read-only snapshot checksum; overwriting it can turn a mismatch into a V8 crash.
-    dummyBytecode.subarray(12, 16).copy(bytecodeBuffer, 12)
-  } else {
-    dummyBytecode.subarray(12, 16).copy(bytecodeBuffer, 12)
-    dummyBytecode.subarray(16, 20).copy(bytecodeBuffer, 16)
-  }
+  const length = buffer.readUInt32LE(layout.sourceHashOffset)
+  return length > 1 ? '"' + '\u200b'.repeat(length - 2) + '"' : ''
 }
 
 /**
- * @param {Buffer} cachedData
+ * @param {string} label
+ * @param {Buffer} buffer
+ * @param {ReturnType<typeof detectHeaderLayout>} layout
+ */
+function dumpHeader(label, buffer, layout) {
+  const hashEnd = layout.sourceHashOffset + layout.sourceHashSize
+  console.error(`[bytenode] ${label} (${layout.layout})`, {
+    versionHash: buffer.readUInt32LE(4),
+    sourceHash: buffer.toString('hex', layout.sourceHashOffset, hashEnd),
+    flagHash: buffer.readUInt32LE(layout.flagHashOffset),
+    roChecksum: buffer.readUInt32LE(layout.readOnlySnapshotChecksumOffset),
+    payloadLength: buffer.readUInt32LE(layout.payloadLengthOffset),
+    trustedLength:
+      layout.trustedPayloadLengthOffset === null ? null : buffer.readUInt32LE(layout.trustedPayloadLengthOffset),
+    checksum: buffer.readUInt32LE(layout.checksumOffset),
+    sourceLength: readStoredSourceLength(buffer, layout)
+  })
+}
+
+/**
+ * @param {Buffer} input
  * @param {string} [filename]
  * @returns {module:vm.Script}
  * @throws {Error}
  */
-export default function generateScript(cachedData, filename) {
-  if (!isBufferV8Bytecode(cachedData)) {
-    // Try to decompress as Brotli
-    // eslint-disable-next-line no-param-reassign
-    cachedData = brotliDecompressSync(cachedData)
+export default function generateScript(input, filename) {
+  const cachedData = isBytecode(input) ? input : brotliDecompressSync(input)
 
-    if (!isBufferV8Bytecode(cachedData)) {
-      throw new Error('Invalid bytecode buffer')
-    }
+  if (!isBytecode(cachedData)) {
+    throw new Error('Invalid bytecode buffer')
   }
 
-  fixBytecode(cachedData)
+  const layout = detectHeaderLayout(cachedData)
+  const source = createDummyCode(cachedData, layout)
+  // V8 looks up source and filename before it considers cachedData. Compile
+  // the exact placeholder under a separate name to avoid returning the dummy.
+  const dummy = layout.extended
+    ? compileCode(source, false, `bytenode-runtime-dummy-${process.pid}-${++dummyCounter}`)
+    : compileCode('"ಠ_ಠ"')
 
-  const length = readSourceHash(cachedData)
+  if (process.env.BYTENODE_DEBUG) {
+    dumpHeader(filename || '<buffer>', cachedData, layout)
+    dumpHeader('runtime', dummy, detectHeaderLayout(dummy))
+  }
 
-  const dummyCode =
-    length > 1
-      ? '"' + '\u200b'.repeat(length - 2) + '"' // "\u200b" Zero width space
-      : ''
-
-  const script = new vm.Script(dummyCode, { cachedData, filename })
+  patchRuntimeHeader(cachedData, dummy, layout)
+  const script = new vm.Script(source, { cachedData, filename })
 
   if (script.cachedDataRejected) {
     throw new Error('Invalid or incompatible cached data (cachedDataRejected)')

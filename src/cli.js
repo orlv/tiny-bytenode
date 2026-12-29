@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 
 import fs from 'node:fs'
+import Module from 'node:module'
 import path from 'node:path'
+import { text } from 'node:stream/consumers'
 import compileCode from './compile.js'
+import compileElectronCode from './compile-electron.js'
 import compileFile from './compile-file.js'
 
 /**
@@ -53,6 +56,8 @@ function parseArgs() {
         console.error(`Error: cannot find electron at '${electronPath}'.`)
         process.exit(1)
       }
+
+      options.electronPath = electronPath
     } else if (val[0] === '-') {
       console.error(`Error: unsupported flag '${val}'.`)
       process.exit(1)
@@ -115,29 +120,12 @@ function printVersion() {
  */
 async function compileFiles({ files, noModule, compress, electron, electronPath }) {
   if (files.length === 0) {
-    let script = ''
-
-    process.stdin.setEncoding('utf-8')
-
-    process.stdin.on('readable', () => {
-      const data = process.stdin.read()
-
-      if (data !== null) {
-        script += data
-      }
-    })
-
-    process.stdin.on('end', () => {
-      try {
-        const code = noModule ? script : module.wrap(script)
-        const bytecode = compileCode(code, compress)
-
-        process.stdout.write(bytecode)
-      } catch (e) {
-        console.error(e)
-        process.exitCode = 1
-      }
-    })
+    const script = await text(process.stdin)
+    const code = noModule ? script : Module.wrap(script)
+    const bytecode = electron
+      ? await compileElectronCode(code, { electronPath, compress })
+      : compileCode(code, compress)
+    process.stdout.write(bytecode)
   } else {
     for (const name of files) {
       const filename = path.resolve(name)

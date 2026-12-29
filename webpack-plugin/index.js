@@ -2,12 +2,29 @@ import compileFile from '../src/compile-file.js'
 import path from 'node:path'
 import webpack from 'webpack'
 import fs from 'node:fs'
-import { transformAsync } from '@babel/core'
-import transformArrowFunctionsPlugin from '@babel/plugin-transform-arrow-functions'
-import transformClassesPlugin from '@babel/plugin-transform-classes'
+import { arrowEdits } from '../src/transform.js'
 
 const TMP_LOADER_NAME = '-jsc-loader'
 const LOADER_TMP_DIR = '_jsc-loaders'
+
+/**
+ * @param {string} code
+ * @returns {object}
+ */
+function parse(code) {
+  const parser = webpack.javascript.syntax?.parser
+
+  if (!parser?.parseProgram || !parser.takeParsedTree) {
+    throw new Error('Arrow conversion requires the Webpack JavaScript parser. Use Webpack 5.113 or newer.')
+  }
+
+  const program = parser.parseProgram(code, 0, {
+    sourceType: 'auto',
+    allowReturnOutsideFunction: true,
+    preserveParens: true
+  })
+  return parser.takeParsedTree().estreeObject(program, {}, code)
+}
 
 export default class TinyBytenodeWebpackPlugin {
   name = 'TinyBytenodeWebpackPlugin'
@@ -21,8 +38,7 @@ export default class TinyBytenodeWebpackPlugin {
    * @param {string} [params.electronPath]
    * @param {boolean} [params.keepSource]
    * @param {boolean} [params.sourcemap]
-   * @param {boolean} [params.transformArrowFunctions]
-   * @param {boolean} [params.transformClasses] - Transform classes. Actual for VueJS.
+   * @param {boolean|'async'} [params.transformArrowFunctions]
    * @param {boolean} [params.generateLoader]
    * @param {boolean} [params.excludeFromHTML]
    */
@@ -34,8 +50,7 @@ export default class TinyBytenodeWebpackPlugin {
     electronPath,
     keepSource = false,
     sourcemap = false,
-    transformArrowFunctions = true,
-    transformClasses = false,
+    transformArrowFunctions = 'async',
     generateLoader = true,
     excludeFromHTML = true
   } = {}) {
@@ -50,15 +65,7 @@ export default class TinyBytenodeWebpackPlugin {
     this.excludeFromHTML = excludeFromHTML
     this.tmpDirs = new Set()
 
-    this.babelPlugins = []
-
-    if (transformArrowFunctions) {
-      this.babelPlugins.push(transformArrowFunctionsPlugin)
-    }
-
-    if (transformClasses) {
-      this.babelPlugins.push(transformClassesPlugin)
-    }
+    this.transformArrowFunctions = transformArrowFunctions
   }
 
   apply(compiler) {
@@ -136,27 +143,33 @@ export default class TinyBytenodeWebpackPlugin {
       })
     }
 
-    if (this.babelPlugins.length) {
+    if (this.transformArrowFunctions) {
       compiler.hooks.compilation.tap(this.name, (compilation) => {
-        compilation.hooks.processAssets.tapPromise(
+        compilation.hooks.processAssets.tap(
           {
             name: this.name,
-            stage: webpack.Compilation.PROCESS_ASSETS_STAGE_DERIVED
+            // Minifiers can introduce new arrows. Transform before source maps are emitted.
+            stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1
           },
-          async (assets) => {
+          (assets) => {
             for (const [pathname, source] of Object.entries(assets)) {
-              const before = source.buffer().toString()
-              const { code, map } = await transformAsync(before, {
-                plugins: this.babelPlugins,
-                sourceMaps: this.sourcemap,
-                sourceFileName: pathname,
-                inputSourceMap: this.sourcemap ? source.map() || undefined : undefined
-              })
-              const after = map
-                ? new webpack.sources.SourceMapSource(code || '', pathname, map)
-                : new webpack.sources.RawSource(code || '')
+              if (!/\.[cm]?js$/.test(pathname)) {
+                continue
+              }
 
-              compilation.updateAsset(pathname, after)
+              const edits = arrowEdits(source.buffer().toString(), this.transformArrowFunctions, parse)
+
+              if (!edits.length) {
+                continue
+              }
+
+              const asset = new webpack.sources.ReplaceSource(source)
+
+              for (const [start, end, text] of edits) {
+                asset.replace(start, end - 1, text)
+              }
+
+              compilation.updateAsset(pathname, asset)
             }
           }
         )

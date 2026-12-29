@@ -8,8 +8,7 @@ export default function TinyBytenodeVitePlugin(options?: {
   electronPath?: string
   keepSource?: boolean
   sourcemap?: boolean
-  transformArrowFunctions?: boolean
-  transformClasses?: boolean
+  transformArrowFunctions?: boolean | 'async'
   generateLoader?: boolean
   excludeFromHTML?: boolean
 }): Plugin

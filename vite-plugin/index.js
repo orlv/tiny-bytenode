@@ -1,6 +1,4 @@
-import { transformAsync } from '@babel/core'
-import transformArrowFunctionsPlugin from '@babel/plugin-transform-arrow-functions'
-import transformClassesPlugin from '@babel/plugin-transform-classes'
+import { arrowEdits } from '../src/transform.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import compileFile from '../src/compile-file.js'
@@ -16,8 +14,7 @@ const virtualLoaderPrefix = '\0tiny-bytenode-vite-loader:'
  * @param {string} [params.electronPath]
  * @param {boolean} [params.keepSource]
  * @param {boolean} [params.sourcemap]
- * @param {boolean} [params.transformArrowFunctions]
- * @param {boolean} [params.transformClasses]
+ * @param {boolean|'async'} [params.transformArrowFunctions]
  * @param {boolean} [params.generateLoader]
  * @param {boolean} [params.excludeFromHTML]
  * @returns {object}
@@ -30,25 +27,10 @@ export default function TinyBytenodeVitePlugin({
   electronPath = '',
   keepSource = false,
   sourcemap = false,
-  transformArrowFunctions = true,
-  transformClasses = false,
+  transformArrowFunctions = 'async',
   generateLoader = true,
   excludeFromHTML = true
 } = {}) {
-  const options = {
-    compileAsModule,
-    compileForElectron,
-    compileForElectronMain,
-    compileForElectronRenderer,
-    electronPath,
-    keepSource,
-    sourcemap,
-    transformArrowFunctions,
-    transformClasses,
-    generateLoader,
-    excludeFromHTML
-  }
-
   const loaderEntries = []
   let config = null
 
@@ -137,24 +119,12 @@ export default function TinyBytenodeVitePlugin({
       const compiledFiles = []
       const inlinedChunks = new Set()
 
-      const babelPlugins = []
-
-      if (transformArrowFunctions) {
-        babelPlugins.push(transformArrowFunctionsPlugin)
-      }
-
-      if (transformClasses) {
-        babelPlugins.push(transformClassesPlugin)
-      }
-
-      const transform = !compileAsModule || babelPlugins.length
-
       for (const chunk of chunks) {
         const entryPath = path.join(outputDir, chunk.fileName)
 
         await inlineLocalChunkRequires(entryPath, outputDir, inlinedChunks)
 
-        if (transform) {
+        if (!compileAsModule || transformArrowFunctions) {
           const source = await fs.promises.readFile(entryPath, 'utf8')
 
           const htmlFileName = chunk.facadeModuleId?.endsWith('.html')
@@ -166,21 +136,25 @@ export default function TinyBytenodeVitePlugin({
             ? source
             : `(async function () { ${source.replaceAll('import.meta.url', scriptUrl)} })().catch(function (e) { console.error(e) })`
 
-          if (babelPlugins.length) {
-            code = (
-              await transformAsync(code, {
-                filename: entryPath,
-                babelrc: false,
-                configFile: false,
-                compact: false,
-                comments: false,
-                sourceMaps: false,
-                plugins: babelPlugins
-              })
-            )?.code
+          const edits = arrowEdits(code, transformArrowFunctions, (input) =>
+            this.parse(input, { preserveParens: true, allowReturnOutsideFunction: true })
+          )
+
+          if (edits.length) {
+            let start = 0
+            let output = ''
+
+            for (const [from, to, text] of edits) {
+              output += code.slice(start, from) + text
+              start = to
+            }
+
+            code = output + code.slice(start)
           }
 
-          await fs.promises.writeFile(entryPath, code, 'utf8')
+          if (code !== source) {
+            await fs.promises.writeFile(entryPath, code, 'utf8')
+          }
         }
 
         const bytecodePath = entryPath.replace(/\.[cm]?js$/, '.jsc')
@@ -195,7 +169,7 @@ export default function TinyBytenodeVitePlugin({
           electronPath
         })
 
-        if (options.keepSource) {
+        if (keepSource) {
           const extname = path.extname(entryPath)
           await fs.promises.rename(entryPath, entryPath.replace(new RegExp(`(\\${extname})$`), `.orig$1`))
         } else {

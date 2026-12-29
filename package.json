@@ -28,10 +28,5 @@
     "prettier": "3.10.1",
     "vite": "^8.4.0",
     "webpack": "^5.113.0"
-  },
-  "dependencies": {
-    "@babel/core": "^8.1.4",
-    "@babel/plugin-transform-arrow-functions": "^8.0.1",
-    "@babel/plugin-transform-classes": "^8.1.4"
   }
 }

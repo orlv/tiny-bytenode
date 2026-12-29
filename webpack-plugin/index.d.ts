@@ -9,8 +9,7 @@ export default class TinyBytenodeWebpackPlugin {
     electronPath?: string
     keepSource?: boolean
     sourcemap?: boolean
-    transformArrowFunctions?: boolean
-    transformClasses?: boolean
+    transformArrowFunctions?: boolean | 'async'
     generateLoader?: boolean
     excludeFromHTML?: boolean
   })

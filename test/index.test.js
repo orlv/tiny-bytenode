@@ -45,11 +45,6 @@ async function assertSourceMaps(outDir, entry, enabled) {
 before(async () => {
   await fs.mkdir(path.join(root, 'dist'), { recursive: true })
   directory = await fs.mkdtemp(path.join(root, 'dist/bytecode-test-'))
-  // A consuming project may have an incompatible Babel installation.
-  const pluginDir = path.join(directory, 'node_modules/@babel/plugin-transform-arrow-functions')
-  await fs.mkdir(pluginDir, { recursive: true })
-  await fs.writeFile(path.join(pluginDir, 'package.json'), JSON.stringify({ type: 'module', main: 'index.js' }))
-  await fs.writeFile(path.join(pluginDir, 'index.js'), 'throw new Error("Consumer Babel plugin must not be loaded")')
   process.chdir(directory)
 })
 after(async () => {
@@ -130,10 +125,15 @@ for (const sourcemap of [false, true]) {
       `
     type Result = { value: number }
     enum Offset { Base = 40 }
-    class Value { read(): number { return Offset.Base + 2 } }
-    const read = (): number => new Value().read()
-    const result: Result = { value: read() }
-    console.log(JSON.stringify(result))
+    class Value {
+      static base = Offset.Base
+      static read = async (offset: number): Promise<Result> => ({ value: this.base + offset })
+    }
+    function read(offset: number) {
+      const detached = Value.read
+      return (async () => detached(arguments[0]))()
+    }
+    read(2).then(result => console.log(JSON.stringify(result)))
   `
     )
     const outDir = path.join(directory, `vite-${sourcemap}`)
@@ -148,7 +148,7 @@ for (const sourcemap of [false, true]) {
         lib: { entry: filename, formats: ['cjs'], fileName: () => 'entry.cjs' },
         rollupOptions: { external: [...builtinModules, ...builtinModules.map((name) => `node:${name}`)] }
       },
-      plugins: [TinyBytenodeVitePlugin({ transformClasses: true, sourcemap })]
+      plugins: [TinyBytenodeVitePlugin({ sourcemap })]
     })
     const res = spawnSync(process.execPath, [path.join(outDir, 'entry.cjs')], { encoding: 'utf8', timeout: 10000 })
     assert.equal(res.error, undefined)
@@ -167,7 +167,26 @@ for (const [label, options, sourcemap] of [
     const filename = path.join(directory, 'webpack-entry.cjs')
     await fs.writeFile(
       filename,
-      'class Value { read() { return 42 } }; const read = () => new Value().read(); process.stdout.write(JSON.stringify(read()))'
+      `
+      class Base {
+        read() { return 40 }
+      }
+      class Value extends Base {
+        run(offset) {
+          const read = () => this.read()
+          return (async () => {
+            await 0
+            try {
+              return new read()
+            } catch (error) {
+              if (!(error instanceof TypeError)) throw error
+              return super.read() + offset
+            }
+          })()
+        }
+      }
+      new Value().run(2).then(value => process.stdout.write(JSON.stringify(value)))
+      `
     )
     const outDir = path.join(directory, `webpack-${label}`)
     await new Promise((resolve, reject) => {
@@ -179,7 +198,7 @@ for (const [label, options, sourcemap] of [
           entry: { main: filename },
           output: { path: outDir, filename: '[name].cjs' },
           resolve: { alias: { '@orlv/tiny-bytenode': root } },
-          plugins: [new TinyBytenodeWebpackPlugin({ transformClasses: true, ...options })]
+          plugins: [new TinyBytenodeWebpackPlugin(options)]
         },
         (error, res) => {
           if (error || res.hasErrors()) {

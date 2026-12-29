@@ -62,7 +62,8 @@ export default function generateScript(input, filename, options) {
 
     // V8 looks up the source and filename before reading cachedData. Reuse the key only for identical bytecode.
     const hash = createHash('sha256').update(cachedData).digest('hex')
-    const source = `//${rejectedCount}:${hash}`.padEnd(length)
+    // Patched V8 skips diagnostic reparsing for this placeholder.
+    const source = `// @no-source:${rejectedCount}:${hash}`.padEnd(length)
     const dummy = compileCode(source, false, `${filename}.dummy`)
 
     if (process.env.BYTENODE_DEBUG) {

@@ -1,8 +1,7 @@
 // Port of bytenode/bytenode@93d0068 (lib/cache-format.js).
 // Offsets in V8 SerializedCodeData, in bytes.
 const MAGIC = 0xc0de
-const MIN_HEADER_SIZE = 24
-const WORD_SIZE = ['x64', 'arm64', 'ppc64', 's390x', 'mips64el', 'riscv64', 'loong64'].includes(process.arch) ? 8 : 4
+const MIN_HEADER_SIZE = 28
 const SHA256_PAYLOAD_OFFSET = 48
 const SHA256_HEADER_SIZE = 56
 const TRUSTED_LENGTH_OFFSET = 52
@@ -23,14 +22,6 @@ export function isBytecode(buffer) {
 }
 
 /**
- * @param {number} size
- * @returns {number}
- */
-function align(size) {
-  return Math.ceil(size / WORD_SIZE) * WORD_SIZE
-}
-
-/**
  * @param {Buffer} buffer
  * @returns {boolean}
  */
@@ -43,10 +34,9 @@ function hasTrailer(buffer) {
  * size because the V8 version alone cannot identify the header layout.
  *
  * @param {Buffer} buffer
- * @param {string} [version]
  * @returns {object}
  */
-export function detectHeaderLayout(buffer, version = process.versions.node) {
+export function detectHeaderLayout(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < MIN_HEADER_SIZE) {
     throw new Error('Invalid bytecode buffer: header is incomplete.')
   }
@@ -56,14 +46,14 @@ export function detectHeaderLayout(buffer, version = process.versions.node) {
   if (size >= SHA256_HEADER_SIZE) {
     const payloadLength = buffer.readUInt32LE(SHA256_PAYLOAD_OFFSET)
     const headerSize = size - payloadLength
-    const trusted = headerSize === align(PADDING_OFFSET) && buffer.readUInt32LE(TRUSTED_LENGTH_OFFSET) <= payloadLength
+    // The trusted header is 60 bytes, padded to 64 on 64-bit builds.
+    const trusted =
+      (headerSize === 60 || headerSize === 64) && buffer.readUInt32LE(TRUSTED_LENGTH_OFFSET) <= payloadLength
 
     if (trusted || headerSize === SHA256_HEADER_SIZE) {
       return {
         layout: trusted ? 'v8-sha256-trusted' : 'v8-sha256',
         extended: true,
-        copySnapshot: false,
-        headerSize,
         sourceHashOffset: 8,
         sourceHashSize: 32,
         flagHashOffset: 40,
@@ -76,21 +66,16 @@ export function detectHeaderLayout(buffer, version = process.versions.node) {
     }
   }
 
-  const [major, minor] = version.split('.').map(Number)
-  const shifted = major === 8 && (minor === 8 || minor === 9)
-  const sourceHashOffset = shifted ? 12 : 8
   return {
-    layout: shifted ? 'v8.8/v8.9' : major >= 12 ? 'node>=12' : 'node 9/10/11',
+    layout: 'node>=12',
     extended: false,
-    copySnapshot: major < 12,
-    headerSize: align(sourceHashOffset + 20),
-    sourceHashOffset,
+    sourceHashOffset: 8,
     sourceHashSize: 4,
-    flagHashOffset: sourceHashOffset + 4,
-    readOnlySnapshotChecksumOffset: sourceHashOffset + 8,
-    payloadLengthOffset: sourceHashOffset + 12,
+    flagHashOffset: 12,
+    readOnlySnapshotChecksumOffset: 16,
+    payloadLengthOffset: 20,
     trustedPayloadLengthOffset: null,
-    checksumOffset: sourceHashOffset + 16,
+    checksumOffset: 24,
     sourceLengthOffset: null
   }
 }
@@ -185,22 +170,4 @@ export function guessSourceLength(buffer) {
   }
 
   return best || Math.min(buffer.length, FALLBACK_LENGTH_CAP)
-}
-
-/**
- * @param {Buffer} buffer
- * @param {Buffer} dummy
- * @param {ReturnType<typeof detectHeaderLayout>} layout
- */
-export function patchRuntimeHeader(buffer, dummy, layout) {
-  // SHA-256 needs the placeholder hash as well as the runtime flags.
-  // Only Node < 12 needs the following snapshot checksum too.
-  const start = layout.extended ? layout.sourceHashOffset : layout.flagHashOffset
-  const end = layout.copySnapshot ? layout.payloadLengthOffset : layout.readOnlySnapshotChecksumOffset
-
-  if (!Buffer.isBuffer(dummy) || dummy.length < end) {
-    throw new Error('Invalid bytecode buffer: header is incomplete.')
-  }
-
-  dummy.copy(buffer, start, start, end)
 }

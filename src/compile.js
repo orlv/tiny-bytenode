@@ -3,11 +3,7 @@ import vm from 'node:vm'
 import v8 from 'node:v8'
 import { writeSourceLength } from './cache-format.js'
 
-v8.setFlagsFromString('--no-lazy')
-
-if (Number.parseInt(process.versions.node, 10) >= 12) {
-  v8.setFlagsFromString('--no-flush-bytecode') // Thanks to A-Parser (@a-parser)
-}
+v8.setFlagsFromString('--no-lazy --no-flush-bytecode')
 
 /**
  * Generates v8 bytecode buffer
@@ -22,8 +18,7 @@ export default function compileCode(javascriptCode, compress = false, filename) 
     throw new Error(`javascriptCode must be string. ${typeof javascriptCode} was given.`)
   }
 
-  const script = new vm.Script(javascriptCode, { produceCachedData: true, filename })
-  const cache = script.createCachedData ? script.createCachedData() : script.cachedData
+  const cache = new vm.Script(javascriptCode, { filename }).createCachedData()
   const bytecode = writeSourceLength(cache, javascriptCode.length)
 
   return compress ? brotliCompressSync(bytecode) : bytecode

@@ -232,7 +232,9 @@ test('A mismatched V8 snapshot is rejected without crashing Electron', { timeout
     const { app } = require('electron')
     process.on('uncaughtException', error => { console.error(error); app.exit(1) })
     require(${JSON.stringify(loaderPath)})
-    require('node:assert/strict').throws(() => require(${JSON.stringify(output)}), /incompatible cached data/)
+    for (let i = 0; i < 2; i++) {
+      require('node:assert/strict').throws(() => require(${JSON.stringify(output)}), /incompatible cached data/)
+    }
     console.log('rejected')
     app.exit(0)
   `

@@ -6,9 +6,7 @@ import generateScript from './generate-script.js'
 const COMPILED_EXTNAME = '.jsc'
 
 Module._extensions[COMPILED_EXTNAME] = function (fileModule, filename) {
-  const bytecodeBuffer = fs.readFileSync(filename)
-
-  const script = generateScript(bytecodeBuffer, filename)
+  const script = generateScript(fs.readFileSync(filename), filename, { clearInput: true })
 
   // This part is based on:
   // https://github.com/zertosh/v8-compile-cache/blob/7182bd0e30ab6f6421365cee0a0c4a8679e9eb7c/v8-compile-cache.js#L158-L178

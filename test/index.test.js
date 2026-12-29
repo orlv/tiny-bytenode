@@ -61,8 +61,9 @@ for (const compress of [false, true]) {
   describe(compress ? 'Compressed bytecode' : 'Bytecode', () => {
     it('compiles and executes a script', () => {
       const bytecode = compileCode('40 + 3', compress)
-      assert.ok(Buffer.isBuffer(bytecode) && bytecode.length > 0)
       assert.equal(runBytecode(bytecode), 43)
+      assert.equal(runBytecode(bytecode, { clearInput: true }), 43)
+      assert.ok(bytecode.every((byte) => byte === 0))
     })
 
     it('compiles and loads a CommonJS module', async () => {

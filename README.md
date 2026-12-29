@@ -41,6 +41,8 @@ Tests default to Electron 45.7.0. For custom builds, set `electronPath` to the e
 
 For renderer page scripts, also set `compileAsModule: false` and `generateLoader: false`, then run the bytecode from your preload loader. For a CommonJS preload, keep `compileAsModule: true`.
 
+The `.jsc` loader clears its buffers before execution. `runBytecode(buffer)` preserves the caller's buffer for reuse. Pass `runBytecode(buffer, { clearInput: true })` for a single-use buffer. It is overwritten with zeros before execution, including on load failure. This does not unload code already compiled by V8.
+
 Webpack: use `new TinyBytenodeWebpackPlugin(options)` from `@orlv/tiny-bytenode/webpack-plugin/index.js`. It uses the same options and detects `compileForElectron` from Webpack's target when omitted.
 
 Vite handles TypeScript. `compileFile()` accepts JavaScript and uses `electronMain` / `electronRenderer` for the same modes.

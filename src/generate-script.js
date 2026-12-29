@@ -29,40 +29,59 @@ function dumpHeader(label, buffer, layout) {
 /**
  * @param {Buffer} input
  * @param {string} [filename]
+ * @param {object} [options]
+ * @param {boolean} [options.clearInput] - Overwrite the input buffer as soon as it is no longer needed.
  * @returns {module:vm.Script}
  * @throws {Error}
  */
-export default function generateScript(input, filename) {
-  const cachedData = isBytecode(input) ? Buffer.from(input) : brotliDecompressSync(input)
+export default function generateScript(input, filename, options) {
+  const clearInput = options?.clearInput === true
+  let cachedData
 
-  if (!isBytecode(cachedData)) {
-    throw new Error('Invalid bytecode buffer')
+  if (isBytecode(input)) {
+    cachedData = clearInput ? input : Buffer.from(input)
+  } else {
+    try {
+      cachedData = brotliDecompressSync(input)
+    } finally {
+      if (clearInput) {
+        input.fill(0)
+      }
+    }
   }
 
-  const layout = detectHeaderLayout(cachedData)
-  const length = layout.extended
-    ? (readStoredSourceLength(cachedData, layout) ?? guessSourceLength(cachedData))
-    : cachedData.readUInt32LE(layout.sourceHashOffset)
+  try {
+    if (!isBytecode(cachedData)) {
+      throw new Error('Invalid bytecode buffer')
+    }
 
-  // V8 looks up the source and filename before reading cachedData. Reuse the key only for identical bytecode.
-  const hash = createHash('sha256').update(cachedData).digest('hex')
-  const source = `//${rejectedCount}:${hash}`.padEnd(length)
-  const dummy = compileCode(source, false, `${filename}.dummy`)
+    const layout = detectHeaderLayout(cachedData)
+    const length = layout.extended
+      ? (readStoredSourceLength(cachedData, layout) ?? guessSourceLength(cachedData))
+      : cachedData.readUInt32LE(layout.sourceHashOffset)
 
-  if (process.env.BYTENODE_DEBUG) {
-    dumpHeader(filename || '<buffer>', cachedData, layout)
-    dumpHeader('runtime', dummy, detectHeaderLayout(dummy))
+    // V8 looks up the source and filename before reading cachedData. Reuse the key only for identical bytecode.
+    const hash = createHash('sha256').update(cachedData).digest('hex')
+    const source = `//${rejectedCount}:${hash}`.padEnd(length)
+    const dummy = compileCode(source, false, `${filename}.dummy`)
+
+    if (process.env.BYTENODE_DEBUG) {
+      dumpHeader(filename || '<buffer>', cachedData, layout)
+      dumpHeader('runtime', dummy, detectHeaderLayout(dummy))
+    }
+
+    // Match the placeholder and runtime flags, preserving the original snapshot checksum.
+    dummy.copy(cachedData, layout.sourceHashOffset, layout.sourceHashOffset, layout.readOnlySnapshotChecksumOffset)
+    const script = new vm.Script(source, { cachedData, filename })
+
+    if (script.cachedDataRejected) {
+      // V8 cached the empty comment on failure. A retry must bypass it.
+      rejectedCount++
+      throw new Error('Invalid or incompatible cached data (cachedDataRejected)')
+    }
+
+    return script
+  } finally {
+    cachedData.fill(0)
   }
-
-  // Match the placeholder and runtime flags, preserving the original snapshot checksum.
-  dummy.copy(cachedData, layout.sourceHashOffset, layout.sourceHashOffset, layout.readOnlySnapshotChecksumOffset)
-  const script = new vm.Script(source, { cachedData, filename })
-
-  if (script.cachedDataRejected) {
-    // V8 cached the empty comment on failure. A retry must bypass it.
-    rejectedCount++
-    throw new Error('Invalid or incompatible cached data (cachedDataRejected)')
-  }
-
-  return script
 }

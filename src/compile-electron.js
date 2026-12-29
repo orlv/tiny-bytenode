@@ -1,7 +1,7 @@
 import path from 'node:path'
 import os from 'node:os'
 import { brotliCompressSync } from 'node:zlib'
-import { spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -34,51 +34,51 @@ export default async function compileElectronCode(
     throw new Error(`Electron not found at '${executable}'`)
   }
 
-  const browserProcess = electronMain || electronRenderer
-  const compiler = fileURLToPath(new URL(browserProcess ? './electron-compiler.cjs' : './cli.js', import.meta.url))
+  // On Windows GUI Electron can close stdin or alter binary stdout.
+  const browser = electronMain || electronRenderer
+  const compiler = fileURLToPath(new URL(browser ? './electron-compiler.cjs' : './cli.js', import.meta.url))
+  const directory = browser ? fs.mkdtempSync(path.resolve(os.tmpdir(), 'tiny-bytenode-')) : null
   const env = { ...process.env }
-  const args = browserProcess ? ['--no-sandbox', compiler] : [compiler, '--compile', '--no-module']
-
-  if (browserProcess) {
-    delete env.ELECTRON_RUN_AS_NODE
-  } else {
-    env.ELECTRON_RUN_AS_NODE = '1'
-  }
-
-  // Each renderer compile needs its own Chromium profile, including parallel builds.
-  const userDataDir = electronRenderer ? fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-bytenode-')) : null
-
-  if (userDataDir) {
-    args.unshift(`--user-data-dir=${userDataDir}`)
-    args.push('--renderer')
-  }
+  const args = []
 
   try {
-    return await new Promise((resolve, reject) => {
-      const child = spawn(executable, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
-      const out = []
-      let stderr = ''
+    if (directory) {
+      delete env.ELECTRON_RUN_AS_NODE
+      fs.writeFileSync(path.join(directory, 'input.js'), code, { mode: 0o600 })
+      args.push('--no-sandbox', `--user-data-dir=${directory}`, compiler)
 
-      child.stdout.on('data', (chunk) => out.push(chunk))
-      child.stderr.on('data', (chunk) => {
-        stderr += chunk
-      })
-      child.on('error', reject)
-      child.stdin.on('error', reject)
-      child.on('close', (exitCode, signal) => {
-        if (exitCode !== 0 || out.length === 0) {
-          reject(new Error(`Electron bytecode compilation failed (${signal || exitCode}): ${stderr.trim()}`))
-          return
+      if (electronRenderer) {
+        args.push('--renderer')
+      }
+    } else {
+      env.ELECTRON_RUN_AS_NODE = '1'
+      args.push(compiler, '--compile', '--no-module')
+    }
+
+    const stdout = await new Promise((resolve, reject) => {
+      const child = execFile(executable, args, { env, encoding: 'buffer', maxBuffer: Infinity }, (error, output) => {
+        if (error) {
+          reject(error)
+        } else {
+          resolve(output)
         }
-
-        const bytecode = Buffer.concat(out)
-        resolve(compress ? brotliCompressSync(bytecode) : bytecode)
       })
-      child.stdin.end(code)
+
+      if (!directory && child.stdin) {
+        child.stdin.on('error', reject)
+        child.stdin.end(code)
+      }
     })
+    const bytecode = directory ? fs.readFileSync(path.join(directory, 'output.jsc')) : stdout
+
+    if (!bytecode.length) {
+      throw new Error('Electron bytecode compilation returned no data.')
+    }
+
+    return compress ? brotliCompressSync(bytecode) : bytecode
   } finally {
-    if (userDataDir) {
-      fs.rmSync(userDataDir, { recursive: true, force: true })
+    if (directory) {
+      fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
     }
   }
 }

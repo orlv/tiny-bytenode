@@ -1,14 +1,10 @@
 const { ipcRenderer } = require('electron')
-const vm = require('node:vm')
-const v8 = require('node:v8')
-
-v8.setFlagsFromString('--no-lazy --no-flush-bytecode')
+const compileCode = require('./compile.js').default
 
 ipcRenderer
   .invoke('tiny-bytenode-source')
   .then((code) => {
-    const script = new vm.Script(code, { produceCachedData: true })
-    ipcRenderer.send('tiny-bytenode-compiled', script.createCachedData())
+    ipcRenderer.send('tiny-bytenode-compiled', compileCode(code))
   })
   .catch((error) => {
     ipcRenderer.send('tiny-bytenode-error', error.stack || String(error))

@@ -2,7 +2,7 @@
 
 JavaScript to V8 bytecode, with Vite/Webpack plugins and TypeScript types.
 
-Tracks upstream changes from [Bytenode](https://github.com/bytenode/bytenode).
+The compiler and loader follow [Bytenode 2.3.0](https://github.com/bytenode/bytenode/tree/7acad7abc8b46ee38373c7a8a9866a17f342fd8c).
 
 ```sh
 pnpm add -D @orlv/tiny-bytenode
@@ -37,7 +37,7 @@ By default, compilation uses Node.js. For Electron, enable **one** flag:
 
 `compileForElectron` selects the legacy `ELECTRON_RUN_AS_NODE` mode, retained for compatibility with existing build configurations.
 
-Use the application's Electron version, platform and architecture. On headless Linux, run the build with `xvfb-run -a`.
+Tests default to Electron 45.7.0. For custom builds, set `electronPath` to the exact executable you ship. Rebuild all `.jsc` files after changing the Electron build, platform or architecture. On headless Linux, run the build with `xvfb-run -a`.
 
 For renderer page scripts, also set `compileAsModule: false` and `generateLoader: false`, then run the bytecode from your preload loader. For a CommonJS preload, keep `compileAsModule: true`.
 
